@@ -38,7 +38,7 @@ import { SLOTS, type Slot } from './content/items';
 import * as R from './rules';
 import type { GameEvents } from './events';
 import type { InputState } from './input';
-import type { ActiveHazard, Drop, Fx, MonsterState, PlayerState, Projectile, Strike, Trap, Zone } from './types';
+import type { ActiveHazard, Drop, Fx, MonsterState, PlayerAction, PlayerState, Projectile, Strike, Trap, Zone } from './types';
 
 export const HOURS_PER_SECOND = 1 / 40;
 export const MERCHANT_POS: [number, number] = [7, 5];
@@ -95,6 +95,49 @@ export function shichen(tod: number): string {
   return `${HOUR_NAMES[idx]}時`;
 }
 
+/** 神通 → 角色動作（渲染姿勢）。 */
+export function actionFor(a: Pick<AbilityDef, 'shape'>): PlayerAction {
+  switch (a.shape) {
+    case 'melee':
+    case 'cone':
+      return 'swing';
+    case 'projectile':
+    case 'barrage':
+      return 'thrust';
+    case 'stance':
+      return 'guard';
+    case 'blink':
+      return 'dodge';
+    default:
+      return 'cast';
+  }
+}
+
+/** 動作總長（秒）：揮劍短促、扇形劍氣較長、掐訣施法最長。 */
+export function actionDuration(a: Pick<AbilityDef, 'shape' | 'duration'>): number {
+  switch (a.shape) {
+    case 'melee':
+      return 0.32;
+    case 'cone':
+      return 0.45;
+    case 'projectile':
+    case 'barrage':
+      return 0.36;
+    case 'stance':
+      return Math.max(0.3, a.duration ?? 0.6);
+    case 'blink':
+      return 0.25;
+    default:
+      return 0.5;
+  }
+}
+
+/** 御劍弧線的形狀函式：t∈[0,1] 時 0 → 1 → 0 的平滑鼓起，t ≥ 1 為 0。 */
+export function arcBulge(t: number): number {
+  if (t <= 0 || t >= 1) return 0;
+  return Math.sin(Math.PI * t) * (1 - t * 0.35);
+}
+
 const PROJECTILE_LOOK: Record<string, { kind: number; color: [number, number, number] }> = {
   flying_sword: { kind: EntityKind.FlyingSword, color: [0.75, 0.82, 0.9] },
   bee_swords: { kind: EntityKind.FlyingSword, color: [0.42, 0.66, 0.5] },
@@ -148,6 +191,7 @@ export class Game {
   private rng: Rng;
   private spawnState = new Map<string, number>();
   private nextUid = 1;
+  private lastSwingAt = -99;
   private spawnTimer = 0;
   private stepAcc = 0;
   private toastCd = 0;
@@ -183,6 +227,11 @@ export class Game {
       iframes: 0,
       parryT: 0,
       castLock: 0,
+      action: 'idle',
+      actionT: 0,
+      actionDur: 0,
+      actionSide: 1,
+      actionDir: Math.PI / 2,
       combatT: 99,
       flash: 0,
       hurtT: 0,
@@ -388,6 +437,13 @@ export class Game {
     p.iframes = Math.max(0, p.iframes - dt);
     p.parryT = Math.max(0, p.parryT - dt);
     p.castLock = Math.max(0, p.castLock - dt);
+    if (p.action !== 'idle') {
+      p.actionT += dt;
+      if (p.actionT >= p.actionDur) {
+        p.action = 'idle';
+        p.actionT = 0;
+      }
+    }
     p.potionCd = Math.max(0, p.potionCd - dt);
     p.cautiousCd = Math.max(0, p.cautiousCd - dt);
     p.cautiousT = Math.max(0, p.cautiousT - dt);
@@ -426,7 +482,12 @@ export class Game {
       p.iframes = 0.34 + this.mod('dodgeInvuln');
       p.dodgeCd = 1.0 * (1 - Math.min(0.6, this.mod('dodgeCdr')));
       this.bus.emit('dodge', {});
-      this.spawnFx(EntityKind.InkBurst, p.x, p.y + 0.3, p.z, 0.4, 2.4, 0, [0.3, 0.3, 0.3], 2);
+      this.startAction('dodge', 0.3, Math.atan2(d[1], d[0]));
+      // 閃避：腳下揚起幾點淡墨（短暫，不留大塊墨團）
+      for (let k = 0; k < 3; k++) {
+        const ang = Math.atan2(-d[1], -d[0]) + (k - 1) * 0.5;
+        this.spawnFx(EntityKind.Particle, p.x + Math.cos(ang) * 0.6, p.y + 0.25, p.z + Math.sin(ang) * 0.6, 0.28, 0.5, ang, [0.35, 0.33, 0.3], 2, k);
+      }
     }
 
     const prevX = p.x;
@@ -939,6 +1000,7 @@ export class Game {
     p.castLock = a.shape === 'melee' ? 0.16 : 0.1;
     p.combatT = 0;
     p.facing = Math.atan2(target[1] - p.z, target[0] - p.x);
+    this.startAction(actionFor(a), actionDuration(a), p.facing);
     this.bus.emit('cast', { ability: id, element: a.element, shape: a.shape });
     if (a.castGain) p.res = R.gainOnHit(p.res, p.stats.maxRes, a.castGain, this.intentGainPct(), this.intentMul());
     this.execute(a, target, 1);
@@ -948,6 +1010,20 @@ export class Game {
       this.spawnFx(EntityKind.NovaRing, p.x, p.y + 0.1, p.z, 0.5, 4, 0, [0.8, 0.3, 0.2], 1);
     }
     return true;
+  }
+
+  /** 開始一個渲染用動作；短時間內連續揮劍會左右交替。 */
+  private startAction(action: PlayerAction, dur: number, dir: number): void {
+    const p = this.player;
+    if (action === 'swing') {
+      const chain = p.action === 'swing' || this.time - this.lastSwingAt < 0.75;
+      p.actionSide = chain ? (p.actionSide === 1 ? -1 : 1) : 1;
+      this.lastSwingAt = this.time;
+    }
+    p.action = action;
+    p.actionT = 0;
+    p.actionDur = dur;
+    p.actionDir = dir;
   }
 
   private intentGainPct(): number {
@@ -982,7 +1058,8 @@ export class Game {
           if (Math.abs(angleDiff(dir, Math.atan2(m.z - p.z, m.x - p.x))) > arc / 2 && d > m.def.size + 0.5) continue;
           this.hitMonster(m, a, power, this.rng.chance(0.2));
         }
-        this.spawnFx(EntityKind.Slash, p.x + dx * 0.8, p.y + 0.15, p.z + dz * 0.8, 0.22, a.range * 2.2, dir, [0.15, 0.15, 0.15], 1);
+        // 刀光：貼地劍弧，extra = 揮劍側（1／-1），與角色揮劍動作同向
+        this.spawnFx(EntityKind.Slash, p.x + dx * 0.8, p.y + 0.15, p.z + dz * 0.8, 0.22, a.range * 2.2, dir, [0.15, 0.15, 0.15], 1, p.actionSide);
         break;
       }
       case 'projectile':
@@ -995,14 +1072,25 @@ export class Game {
         const color = natal ? natal.glow : look.color;
         const pw = power * (natal ? natal.power : 1);
         const status = natal?.cage ? { kind: 'slow' as const, duration: natal.cage.duration, magnitude: natal.cage.magnitude, chance: 1 } : a.status;
+        const sword = look.kind === EntityKind.FlyingSword;
         for (let i = 0; i < n; i++) {
           const off = n > 1 ? (i / (n - 1) - 0.5) * spread : 0;
           const ang = dir + off;
+          const ox = p.x + Math.cos(ang) * 0.6;
+          const oz = p.z + Math.sin(ang) * 0.6;
+          // 御劍起手：飛劍自肩後升起，向一側劃出弧線後收回直線（多劍時左右錯開，弧幅遞減）
+          const rel = n > 1 ? i / (n - 1) - 0.5 : 0;
+          const side = n > 1 ? (rel === 0 ? p.actionSide : Math.sign(rel)) * (0.5 + Math.abs(rel)) : p.actionSide;
+          const many = n > 4;
           this.projectiles.push({
             owner: 'player',
-            x: p.x + Math.cos(ang) * 0.6,
-            z: p.z + Math.sin(ang) * 0.6,
-            y: p.y + 1.2,
+            x: ox,
+            z: oz,
+            y: p.y + (sword ? 1.55 : 1.2),
+            arc: sword
+              ? { ox, oz, oy: p.y + 1.55, len: Math.min(many ? 6 : 9, a.range * 0.45), side: side * (many ? 0.7 : 1.3), lift: many ? 0.6 + (i % 3) * 0.35 : 1.1, cruise: p.y + 1.15 }
+              : undefined,
+            trail: [],
             dx: Math.cos(ang),
             dz: Math.sin(ang),
             speed: (a.speed ?? 25) * (natal ? natal.speed : 1),
@@ -1209,7 +1297,7 @@ export class Game {
     m.hp -= res.amount;
     m.flash = 1;
     this.bus.emit('hit', { x: m.x, y: m.y + m.def.size * 1.6, z: m.z, amount: res.amount, crit: res.crit, weakpoint: res.weakpoint, element: res.element, toPlayer: false });
-    this.spawnFx(EntityKind.InkBurst, m.x, m.y + m.def.size, m.z, 0.35, m.def.size * 1.6, 0, res.weakpoint ? [0.78, 0.24, 0.14] : [0.1, 0.1, 0.1], 2, this.rng.next());
+    this.hitFx(m, res);
     if (p.stats.lifesteal > 0) p.hp = Math.min(p.stats.maxHp, p.hp + res.amount * p.stats.lifesteal);
     if (m.brain.state === 'idle' || m.brain.state === 'wander') m.brain.state = 'chase';
     if (m.hp <= 0) this.killMonster(m);
@@ -1568,6 +1656,7 @@ export class Game {
           const ang = Math.atan2(dz, dx) + (shots > 1 ? (i - 1) * 0.25 : 0);
           this.projectiles.push({
             owner: 'monster',
+            trail: [],
             x: m.x,
             z: m.z,
             y: m.y + m.def.size,
@@ -1594,6 +1683,28 @@ export class Game {
     }
   }
 
+  /**
+   * 命中特效：一般命中只濺出幾點沿受擊方向飛散的短命墨點（不再留下大片黑色墨團）；
+   * 暴擊才有較大的墨爆，打中妖丹弱點則是朱紅印泥（#c83c23）飛濺。
+   */
+  private hitFx(m: MonsterState, res: R.DamageResult): void {
+    const p = this.player;
+    const away = Math.atan2(m.z - p.z, m.x - p.x);
+    const y = m.y + m.def.size;
+    if (res.weakpoint) {
+      this.spawnFx(EntityKind.InkBurst, m.x, y, m.z, 0.24, m.def.size * 1.1, 0, [0.78, 0.24, 0.14], 2, this.rng.next());
+    } else if (res.crit) {
+      this.spawnFx(EntityKind.InkBurst, m.x, y, m.z, 0.22, m.def.size * 1.0, 0, [0.1, 0.1, 0.1], 2, this.rng.next());
+    }
+    const n = res.crit || res.weakpoint ? 4 : 3;
+    const col: [number, number, number] = res.weakpoint ? [0.78, 0.24, 0.14] : [0.12, 0.11, 0.1];
+    for (let k = 0; k < n; k++) {
+      const ang = away + (this.rng.next() - 0.5) * 1.2;
+      const r = m.def.size * (0.4 + this.rng.next() * 0.5);
+      this.spawnFx(EntityKind.Particle, m.x + Math.cos(ang) * r, y + (this.rng.next() - 0.3) * 0.6, m.z + Math.sin(ang) * r, 0.18 + this.rng.next() * 0.1, 0.35 + this.rng.next() * 0.25, ang, col, 2, k);
+    }
+  }
+
   // ───────────────────────── 彈道、天雷、陣法 ─────────────────────────
 
   private updateProjectiles(dt: number): void {
@@ -1601,12 +1712,41 @@ export class Game {
     const keep: Projectile[] = [];
     for (const pr of this.projectiles) {
       const step = pr.speed * dt;
-      pr.x += pr.dx * step;
-      pr.z += pr.dz * step;
+      const px0 = pr.x;
+      const py0 = pr.y;
+      const pz0 = pr.z;
       pr.traveled += step;
+      if (pr.arc) {
+        // 御劍弧線：沿直線前進，加上側向弧幅與起手抬升，最後平飛於巡航高度
+        const c = pr.arc;
+        const t = pr.traveled / c.len;
+        const b = arcBulge(t);
+        const along = pr.traveled + 0.6;
+        pr.x = c.ox - pr.dx * 0.6 + pr.dx * along - pr.dz * c.side * b;
+        pr.z = c.oz - pr.dz * 0.6 + pr.dz * along + pr.dx * c.side * b;
+        const k = Math.min(1, t);
+        pr.y = c.cruise + (c.oy - c.cruise) * (1 - k) * (1 - k) + c.lift * b;
+      } else {
+        pr.x += pr.dx * step;
+        pr.z += pr.dz * step;
+      }
       let dead = pr.traveled > pr.maxDist || this.isBlocked(pr.x, pr.z);
       const gy = this.groundY(pr.x, pr.z);
       pr.y = Math.max(pr.y, gy + 0.8);
+      // 3D 飛行方向與拖尾（供渲染端畫立體劍身與墨跡劍氣）
+      const mx = pr.x - px0;
+      const my = pr.y - py0;
+      const mz = pr.z - pz0;
+      const ml = Math.hypot(mx, my, mz);
+      if (ml > 1e-5) pr.dir3 = [mx / ml, my / ml, mz / ml];
+      else if (!pr.dir3) pr.dir3 = [pr.dx, 0, pr.dz];
+      if (pr.trail) {
+        const last = pr.trail[0];
+        if (!last || Math.hypot(last[0] - px0, last[1] - py0, last[2] - pz0) > 0.3) {
+          pr.trail.unshift([px0, py0, pz0]);
+          if (pr.trail.length > 8) pr.trail.length = 8;
+        }
+      }
       if (gy > pr.y + 1.5) dead = true;
       if (!dead && pr.owner === 'player') {
         for (const m of this.monsters) {

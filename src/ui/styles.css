@@ -213,13 +213,14 @@ button, a, input, select { font-family: inherit; }
 .hud > * { pointer-events: auto; }
 .hud-card { background: rgba(244,239,228,.93); border: 1px solid #b9ab90; border-radius: 2px; box-shadow: 0 3px 10px rgba(43,38,35,.18); }
 
-.status { position: absolute; top: 18px; left: 18px; padding: 10px 16px; width: min(330px, 46vw); box-shadow: inset 0 0 0 4px rgba(244,239,228,.93), inset 0 0 0 5px rgba(43,38,35,.45), 0 3px 10px rgba(43,38,35,.18); }
+/* 左右木軸各侵入卡片約 4px，加上 5px 內框線：左右內距需留足，避免「氣血／劍意」貼邊被軸頭與框線遮住 */
+.status { position: absolute; top: 18px; left: 22px; padding: 10px 22px 10px 24px; width: min(380px, calc(100vw - 44px)); max-width: 50vw; min-width: 250px; box-sizing: border-box; box-shadow: inset 0 0 0 4px rgba(244,239,228,.93), inset 0 0 0 5px rgba(43,38,35,.45), 0 3px 10px rgba(43,38,35,.18); }
 .status .realm { display: flex; align-items: center; gap: 8px; font-size: .95rem; margin-bottom: 2px; }
 .status .realm strong { font-size: 1.08rem; letter-spacing: .08em; flex: 1; }
 .status .realm .lv { color: var(--ink-soft); font-size: .85rem; }
-.bar-row { display: grid; grid-template-columns: 2.4em 1fr auto; align-items: center; gap: 6px; font-size: .85rem; }
+.bar-row { display: grid; grid-template-columns: minmax(2.6em, max-content) minmax(0, 1fr) auto; align-items: center; column-gap: 8px; font-size: .85rem; }
 .bar-row.small { font-size: .75rem; }
-.bar-name { color: var(--ink); letter-spacing: .05em; }
+.bar-name { color: var(--ink); letter-spacing: .05em; white-space: nowrap; overflow: visible; padding-left: 1px; }
 .bar-num { color: var(--ink-soft); font-variant-numeric: tabular-nums; font-size: .78rem; min-width: 4.8em; text-align: right; }
 .bar { position: relative; height: 12px; margin-top: 5px; border-radius: 6px; background: rgba(217,207,187,.55); overflow: visible; }
 .bar-row .bar { margin-top: 0; }
@@ -392,7 +393,7 @@ button, a, input, select { font-family: inherit; }
 .tbtn.active { background: var(--seal); color: var(--paper); }
 .touch .skillbar, .touch .key-hint, .touch .hud-brand { display: none; }
 .touch .wallet { bottom: auto; top: 150px; left: 18px; font-size: .85rem; }
-.touch .status { width: min(300px, 56vw); padding: 8px 12px; }
+.touch .status { width: min(300px, 56vw); max-width: 56vw; min-width: 220px; padding: 8px 16px 8px 20px; }
 .touch .status .realm strong { font-size: .95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .touch .topright { top: 52px; }
 .touch .place { min-width: 0; padding: 5px 10px; }

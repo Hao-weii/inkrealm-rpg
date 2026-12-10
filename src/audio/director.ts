@@ -1,8 +1,12 @@
-// 音效導演：訂閱遊戲事件匯流排，把事件轉成合成音效，並以五聲音階即興古琴配樂。
+// 音效導演：訂閱遊戲事件匯流排，把事件轉成合成音效，並依情境演奏五聲音階仙俠配樂（score.ts 作曲、synth.ts 演奏）。
 import { Biome } from '../world';
 import type { Game } from '../game/game';
 import type { AudioPort, Volumes } from '../game/ports';
 import { Synth, pentatonicFreq } from './synth';
+import { Composer, barSeconds, chooseMood, type Bar, type MoodId } from './score';
+
+/** 前瞻排程視窗（秒） */
+const LOOKAHEAD = 0.5;
 
 export class AudioDirector implements AudioPort {
   private ctx: AudioContext | null = null;
@@ -10,10 +14,12 @@ export class AudioDirector implements AudioPort {
   private volumes: Volumes = { master: 0.8, music: 0.6, sfx: 0.8 };
   private musicTimer: number | null = null;
   private game: Game | null = null;
-  private melodyDeg = 5;
   private menu = false;
   private lastHitSound = 0;
-  private heartbeat = 0;
+  private composer = new Composer();
+  private nextBar = 0;
+  private bars: { gain: GainNode; end: number }[] = [];
+  private combatUntil = 0;
 
   unlock(): void {
     if (this.ctx) {
@@ -63,46 +69,117 @@ export class AudioDirector implements AudioPort {
     this.menu = on;
   }
 
-  /** 即興古琴：五聲音階上的隨機漫步，夜晚轉羽調、子時加入鼓聲。 */
+  /** 目前的配樂情境（含戰鬥遲滯：進入快、離開慢，避免一碰就切歌）。 */
+  private currentMood(): { mood: MoodId; intensity: number } {
+    const g = this.game;
+    const now = this.ctx?.currentTime ?? 0;
+    if (!g || this.menu) return { mood: 'title', intensity: 0 };
+    const p = g.player;
+    const boss = g.bossUid !== null && g.monsters.some((m) => m.uid === g.bossUid && Math.hypot(m.x - p.x, m.z - p.z) < 28);
+    const siege = g.siegeWave > 0;
+    if (p.combatT < 3 || boss || siege) this.combatUntil = now + 7;
+    const combat = now < this.combatUntil;
+    const mood = chooseMood({
+      menu: false,
+      inGame: true,
+      midnight: g.midnight,
+      siege,
+      dungeon: g.src.realm === 'dungeon',
+      town: g.biomeHere() === Biome.LizhuTown,
+      combat,
+      boss,
+    });
+    return { mood, intensity: boss || siege ? 1 : 0 };
+  }
+
+  /**
+   * 配樂排程：前瞻式排程器把作曲器產生的小節換算成 AudioContext 時間。
+   * 每小節走自己的 GainNode，情境急轉（進出戰鬥、回選單）時可把已排程的音淡出並立刻接上新樂句。
+   */
   private scheduleMusic(): void {
     const tick = (): void => {
       const s = this.synth;
-      const g = this.game;
-      let wait = 900;
-      if (s) {
-        const night = g ? g.timeOfDay < 5.5 || g.timeOfDay > 19 : false;
-        const midnight = g?.midnight ?? false;
-        const dungeon = g?.src.realm === 'dungeon';
-        // 夜晚以羽為主音（降低一個大三度的宮），秘境更低沉
-        const base = 146.83 * (night ? 0.84 : 1) * (dungeon ? 0.75 : 1);
-        const r = Math.random();
-        const stepSize = r < 0.5 ? 1 : r < 0.8 ? 2 : 3;
-        this.melodyDeg += Math.random() < 0.5 ? stepSize : -stepSize;
-        this.melodyDeg = Math.max(2, Math.min(11, this.melodyDeg));
-        const vol = this.menu ? 0.35 : 0.22;
-        s.pluck(pentatonicFreq(this.melodyDeg, base), 0, vol, 'music', Math.random() < 0.15 ? -1 : 0);
-        if (Math.random() < 0.35) s.pluck(pentatonicFreq(this.melodyDeg - 5, base), 0.02, vol * 0.7, 'music');
-        if (Math.random() < 0.12) {
-          // 散音泛音點綴
-          s.pluck(pentatonicFreq(this.melodyDeg + 5, base), 0.3, vol * 0.4, 'music');
+      const ctx = this.ctx;
+      if (s && ctx && ctx.state === 'running') {
+        const now = ctx.currentTime;
+        const { mood, intensity } = this.currentMood();
+        const playing = this.composer.currentMood;
+        if (playing !== null && mood !== playing && (mood === 'combat' || playing === 'combat' || mood === 'title' || playing === 'title')) {
+          // 急轉：淡出尚未奏完的小節
+          for (const b of this.bars) {
+            b.gain.gain.cancelScheduledValues(now);
+            b.gain.gain.setValueAtTime(b.gain.gain.value, now);
+            b.gain.gain.setTargetAtTime(0, now, mood === 'combat' ? 0.15 : 0.5);
+          }
+          this.bars = [];
+          this.nextBar = now + (mood === 'combat' ? 0.12 : 0.9);
         }
-        if (midnight) {
-          this.heartbeat++;
-          s.drum(0.4);
-          if (this.heartbeat % 2 === 0) setTimeout(() => this.synth?.drum(0.25), 220);
+        if (this.nextBar < now) this.nextBar = now + 0.08;
+        while (this.nextBar < now + LOOKAHEAD) {
+          const bar = this.composer.next(mood, intensity);
+          this.playBar(bar, this.nextBar);
+          this.nextBar += barSeconds(bar);
         }
-        wait = (midnight ? 700 : 900) + Math.random() * (Math.random() < 0.25 ? 2200 : 900);
+        this.bars = this.bars.filter((b) => b.end > now);
         // 風聲：依地貌
+        const g = this.game;
         if (g) {
           const b = g.biomeHere();
+          const dungeon = g.src.realm === 'dungeon';
           const bamboo = b === Biome.BambooSea ? 1 : 0;
           const peaks = b === Biome.InkPeaks || b === Biome.FrostValley ? 1 : 0;
           s.setWind(dungeon ? 0.15 : 0.35 + peaks * 0.5 + bamboo * 0.25, bamboo * 0.8 + peaks * 0.2);
         } else s.setWind(0.3, 0.4);
       }
-      this.musicTimer = window.setTimeout(tick, wait);
+      this.musicTimer = window.setTimeout(tick, 120);
     };
     if (this.musicTimer === null) tick();
+  }
+
+  private playBar(bar: Bar, t0: number): void {
+    const s = this.synth;
+    const ctx = this.ctx;
+    if (!s || !ctx) return;
+    const spb = 60 / bar.bpm;
+    const len = barSeconds(bar);
+    const gain = ctx.createGain();
+    gain.gain.value = 1;
+    gain.connect(s.score);
+    this.bars.push({ gain, end: t0 + len + 4 });
+    const f = (deg: number): number => pentatonicFreq(deg, bar.root);
+    const dark = bar.mood === 'midnight' || bar.mood === 'abyss';
+    for (const e of bar.events) {
+      const t = t0 + e.beat * spb;
+      const dur = e.dur * spb;
+      switch (e.voice) {
+        case 'xiao':
+        case 'dizi':
+          s.flute(t, f(e.deg), dur, e.vel * 0.55, { kind: e.voice, bend: e.bend, vibrato: e.vibrato, pan: e.pan, dest: gain });
+          break;
+        case 'guqin':
+          if (e.harmonic) s.qinHarmonic(t, f(e.deg), e.vel * 0.5, { pan: e.pan, dest: gain });
+          else s.guqin(t, f(e.deg), e.vel * 0.85, { slideRatio: e.slide ? f(e.deg + e.slide) / f(e.deg) : undefined, vibrato: e.vibrato, dur, pan: e.pan, dest: gain });
+          break;
+        case 'zheng':
+          s.zheng(t, f(e.deg), e.vel * 0.55, { pan: e.pan, dest: gain });
+          break;
+        case 'pad':
+          s.pad(t, (e.chord ?? [e.deg]).map(f), dur, e.vel * 0.5, { dark, dest: gain });
+          break;
+        case 'drum':
+          s.drum(e.vel * 0.7, t, gain);
+          break;
+        case 'rim':
+          s.rim(t, e.vel, gain);
+          break;
+        case 'woodblock':
+          s.woodblock(e.vel, t, gain);
+          break;
+        case 'bell':
+          s.chime(f(e.deg), e.vel, 4, t, gain);
+          break;
+      }
+    }
   }
 
   attach(game: Game): () => void {

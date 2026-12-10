@@ -1,4 +1,4 @@
-// 四大修仙流派（V2：凡人修仙傳 × 劍來）。
+// 四大修仙流派（V2）。玩家可見文案只用遊戲世界內的流派稱號，不提及任何小說書名或人名。
 import type { ClassId, ResourceKind } from '../rules/types';
 
 export interface ResourceDef {
@@ -23,7 +23,7 @@ export interface ClassDef {
   /** 掛軸上的朱紅流派印 */
   seal: string;
   title: string;
-  /** 出處 */
+  /** 世界觀內的師承／門庭稱號（掛軸副標，不得出現書名或人名） */
   lineage: string;
   desc: string;
   resource: ResourceDef;
@@ -43,7 +43,7 @@ export interface ClassDef {
 
 export const CLASSES: Record<ClassId, ClassDef> = {
   sword: {
-    id: 'sword', name: '本命劍修', nameEn: 'Natal Sword Cultivator', seal: '劍', title: '劍氣長城一脈', lineage: '《劍來》',
+    id: 'sword', name: '本命劍修', nameEn: 'Natal Sword Cultivator', seal: '劍', title: '劍氣長城一脈', lineage: '孤城劍脈',
     desc: '內建養劍葫與本命飛劍。普攻與格擋累積劍意，脫戰時劍意收入養劍葫溫養；以劍意施展飛劍穿雲、劍氣縱橫、一劍開天與大招萬劍齊鳴。',
     resource: { kind: 'intent', name: '劍意', nameEn: 'Sword Intent', max: 100, regen: -4, startFrac: 0, decaysOutOfCombat: true },
     basic: 'sword_slash', slots: ['flying_sword', 'sword_qi_storm', 'heaven_split', 'wall_myriad'], guard: 'sword_parry',
@@ -53,7 +53,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     robe: [0.32, 0.33, 0.36],
   },
   talisman: {
-    id: 'talisman', name: '符陣雙修', nameEn: 'Talisman & Formation Adept', seal: '符', title: '韓立謹慎流', lineage: '《凡人修仙傳》',
+    id: 'talisman', name: '符陣雙修', nameEn: 'Talisman & Formation Adept', seal: '符', title: '藏鋒謹慎流', lineage: '青竹符陣',
     desc: '結合掌天瓶與陣旗佈陣。預先佈設顛倒五行陣困敵，以青竹蜂雲劍陣與辟邪神雷遠距風箏控場；打不過就跑，煉丹佈陣再戰。',
     resource: { kind: 'qi', name: '靈力', nameEn: 'Spiritual Power', max: 100, regen: 9, startFrac: 1 },
     basic: 'bee_swords', slots: ['evil_thunder', 'five_element_array', 'bee_cloud_array', 'flag_seal'], guard: 'golden_ward',
@@ -63,7 +63,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     robe: [0.62, 0.74, 0.66],
   },
   scholar: {
-    id: 'scholar', name: '文聖儒修', nameEn: 'Confucian Sage', seal: '儒', title: '文聖一脈・言出法隨', lineage: '《劍來》',
+    id: 'scholar', name: '文聖儒修', nameEn: 'Confucian Sage', seal: '儒', title: '文聖一脈・言出法隨', lineage: '書院浩然',
     desc: '書寫水墨篆字「定」「鎮」「誅」，字跡落地化為墨跡法陣鎮壓、淨化妖邪。浩然正氣隨時間與擊殺積蓄，靜立誦讀時回得更快。',
     resource: { kind: 'righteous', name: '浩然正氣', nameEn: 'Righteous Qi', max: 100, regen: 5, startFrac: 0.5, stillBonus: 2.4 },
     basic: 'ink_dot', slots: ['glyph_ding', 'glyph_zhen', 'glyph_zhu', 'righteous_song'], guard: 'scroll_ward',
@@ -73,7 +73,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     robe: [0.9, 0.88, 0.8],
   },
   ascendant: {
-    id: 'ascendant', name: '十四境散仙', nameEn: 'Fourteenth-Realm Immortal', seal: '仙', title: '大乘巔峰・滿級沙盒', lineage: '《劍來》×《凡人》',
+    id: 'ascendant', name: '十四境散仙', nameEn: 'Fourteenth-Realm Immortal', seal: '仙', title: '大乘巔峰・滿級沙盒', lineage: '十四境逍遙',
     desc: '沙盒流派：開局即為十四境巔峰、99 層全神通解鎖，消耗仙元施展袖裡乾坤、元磁神山、九天雷劫與萬劍歸宗。',
     resource: { kind: 'essence', name: '仙元', nameEn: 'Immortal Essence', max: 240, regen: 26, startFrac: 1 },
     basic: 'palm_wave', slots: ['sleeve_universe', 'magnetic_mountain', 'nine_tribulation', 'myriad_swords'], guard: 'immortal_body',
@@ -87,7 +87,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
 
 export const CLASS_IDS: readonly ClassId[] = ['sword', 'talisman', 'scholar', 'ascendant'];
 
-/** 本命飛劍（《劍來》）：劍修在儲物袋中擇一溫養，改變「飛劍穿雲」的特性。 */
+/** 本命飛劍：劍修在儲物袋中擇一溫養，改變「飛劍穿雲」的特性。 */
 export interface NatalSwordDef {
   id: string;
   name: string;

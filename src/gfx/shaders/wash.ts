@@ -57,44 +57,29 @@ void main() {
   vec4 wp = uInvViewProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
   vec3 rd = normalize(wp.xyz / wp.w - uEye);
 
-  // ── 宣紙 ──
+  // ── 宣紙肌理（溫潤清晰，不吃掉線條對比） ──
   float fiber = paperFiber(fc);
-  vec3 paper = PAPER_COLOR * (0.96 + 0.06 * fiber);
+  vec3 paper = PAPER_COLOR * (0.97 + 0.05 * fiber);
 
-  // ── 墨色暈染：沿纖維方向的噪點偏移取樣 ──
+  // ── 清晰焦墨合成：取消大面積 6 點擴散糊邊，保留銳利輪廓與細緻紙紋顆粒 ──
   vec4 sc = texture(uScene, vUv);
-  float inkC = sc.a;
-  float bleed = 0.0;
-  for (int i = 0; i < 6; i++) {
-    float a = float(i) * 1.047 + fbm3(fc * 0.05) * 3.0;
-    float r = (1.5 + 2.5 * vnoise(fc * 0.08 + float(i))) ;
-    vec2 o = vec2(cos(a), sin(a)) * r * uTexel;
-    bleed += texture(uScene, vUv + o).a;
-  }
-  bleed /= 6.0;
-  // 濕邊：暈開的墨在邊緣略深（水漬）
-  float wetEdge = smoothstep(0.05, 0.25, bleed - inkC) * 0.25;
-  float ink = max(inkC, bleed * 0.75) + wetEdge;
-  // 墨被紙纖維吃進去：低濃度處有顆粒感
-  ink *= mix(0.85, 1.1, vnoise(fc * 0.6));
-
+  float ink = sc.a * mix(0.92, 1.06, vnoise(fc * 0.55));
   vec3 pigment = sc.rgb;
 
-  // ── 霧氣與雲海留白 ──
+  // ── 遠景雲海與地貌薄霧：近中景（<55m）保持完全清澈通透，遠山再漸融雲霧 ──
   float fog = 0.0;
   vec3 pos = uEye + rd * t;
   if (!sky) {
-    float distFog = 1.0 - exp(-t * uFogDensity);
-    // 低處雲海：流動的 FBM
+    float distFog = smoothstep(58.0, 215.0, t) * (uRealm == 1 ? 0.78 : 0.65);
+    // 僅在遠方低谷保留雲海留白
     float cloud = fbm(pos.xz * 0.012 + vec2(uTime * 0.01, uTime * 0.006));
-    float lowMist = smoothstep(uWater + 14.0, uWater - 2.0, pos.y + cloud * 10.0) * (0.35 + 0.45 * cloud);
-    fog = clamp(distFog + lowMist * (uRealm == 0 ? 1.0 : 0.0) * smoothstep(10.0, 60.0, t), 0.0, 1.0);
-    // 地貌濃霧：貼地流動、近處稀遠處濃
+    float lowMist = smoothstep(uWater + 8.0, uWater - 3.0, pos.y + cloud * 7.0) * (0.3 + 0.4 * cloud);
+    fog = clamp(distFog + lowMist * (uRealm == 0 ? 1.0 : 0.0) * smoothstep(42.0, 110.0, t), 0.0, 0.88);
+    // 濃霧地貌（血色禁地、墜魔谷）僅在中遠景柔化，不遮蔽近景戰鬥清晰度
     float roll = fbm3(pos.xz * 0.03 + vec2(uTime * 0.04, -uTime * 0.025));
-    float groundMist = uMist * smoothstep(6.0, 70.0, t) * (0.45 + 0.55 * roll);
-    fog = max(fog, clamp(groundMist * 0.75, 0.0, 0.85));
-    // 遠景越淡（遠山漸次淡化）
-    fog = max(fog, smoothstep(150.0, 245.0, t));
+    float groundMist = max(0.0, uMist - 0.15) * smoothstep(26.0, 95.0, t) * (0.35 + 0.45 * roll);
+    fog = max(fog, clamp(groundMist * 0.6, 0.0, 0.7));
+    fog = max(fog, smoothstep(165.0, 245.0, t));
   }
 
   vec3 col;

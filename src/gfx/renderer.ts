@@ -3,13 +3,13 @@ import { hashInts, hashToUnit } from '../core/prng';
 import { clamp, smoothstep } from '../core/math';
 import { BIOMES, Biome, CELL, WATER_LEVEL, biomeAt, heightAt, type ChunkSource } from '../world';
 import { createProgram, createRenderTarget, createTexture, deleteRenderTarget, type Program, type RenderTarget } from './gl';
-import { MAX_DECALS, MAX_FLOATERS, MAX_LANDMARKS, MAX_LIGHTS, SHADERS } from './shaders';
+import { MAX_CASTERS, MAX_DECALS, MAX_FLOATERS, MAX_LANDMARKS, MAX_LIGHTS, SHADERS } from './shaders';
 import { GLYPH_CHARS, drawGlyphAtlas } from './glyphs';
 import { LANDMARK_CODES, TerrainTextures } from './terrainTextures';
-import type { Decal, PointLight, RenderFrame, RenderStats } from './types';
+import type { Decal, EntityInstance, PointLight, RenderFrame, RenderStats } from './types';
 
-const FLOATS_PER_INSTANCE = 16;
-const MAX_INSTANCES = 2048;
+const FLOATS_PER_INSTANCE = 24;
+const MAX_INSTANCES = 3072;
 
 export interface RendererOptions {
   /** 最大像素比（避免高 DPI 手機過載） */
@@ -50,7 +50,7 @@ export class InkRenderer {
   private queries: WebGLQuery[] = [];
   private gpuMsEma = 8;
   private cpuMsEma = 8;
-  scale = 0.75;
+  scale = 1;
   private maxPixelRatio: number;
   private targetMs: number;
   private biomeWash: Float32Array;
@@ -66,7 +66,7 @@ export class InkRenderer {
     if (!gl) throw new Error('此瀏覽器不支援 WebGL 2');
     if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('此裝置不支援浮點渲染目標（EXT_color_buffer_float）');
     this.gl = gl;
-    this.maxPixelRatio = opts.maxPixelRatio ?? 1.5;
+    this.maxPixelRatio = opts.maxPixelRatio ?? 2;
     this.targetMs = opts.targetMs ?? 14;
     this.timerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
 
@@ -95,6 +95,8 @@ export class InkRenderer {
     attr(3, 3, 6); // 顏色
     attr(4, 4, 9); // 參數
     attr(5, 3, 13); // 參數 2
+    attr(6, 4, 16); // 動作 (action, actionT, actionSide, yaw)
+    attr(7, 4, 20); // 3D 方向 (dir.x, dir.y, dir.z, hasDir)
     gl.bindVertexArray(null);
 
     const S = this.terrain.size;
@@ -233,7 +235,7 @@ export class InkRenderer {
     let s = this.scale;
     if (ms > this.targetMs * 1.15) s -= 0.05;
     else if (ms < this.targetMs * 0.65) s += 0.05;
-    s = Math.round(clamp(s, 0.4, 1) * 20) / 20;
+    s = Math.round(clamp(s, 0.7, 1) * 20) / 20;
     this.scale = s;
   }
 
@@ -343,6 +345,9 @@ export class InkRenderer {
     gl.uniform4fv(u(p, 'uLandmarks'), lm.pos);
     gl.uniform4fv(u(p, 'uLandmarkRot'), lm.rot);
     gl.uniform4fv(u(p, 'uFloaters'), this.floaters(cam.target[0], cam.target[2]));
+    const casters = this.packCasters(frame, cam.target[0], cam.target[2]);
+    gl.uniform4fv(u(p, 'uCasters'), casters.data);
+    gl.uniform1i(u(p, 'uCasterCount'), casters.count);
     gl.bindVertexArray(this.vaoEmpty);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -361,7 +366,7 @@ export class InkRenderer {
     gl.uniformMatrix4fv(u(p, 'uInvViewProj'), false, cam.invViewProj);
     gl.uniform3fv(u(p, 'uEye'), cam.eye);
     gl.uniform1f(u(p, 'uTime'), frame.time);
-    gl.uniform1f(u(p, 'uInkScale'), Math.max(0.8, gbuf.height / 720));
+    gl.uniform1f(u(p, 'uInkScale'), clamp(gbuf.height / 720, 0.9, 1.5));
     gl.uniform1f(u(p, 'uNight'), sky.night);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.glyphTex);
@@ -439,6 +444,19 @@ export class InkRenderer {
     this.cpuMsEma = this.cpuMsEma * 0.95 + (performance.now() - t0) * 0.05;
   }
 
+  private packCasters(frame: RenderFrame, cx: number, cz: number): { data: Float32Array; count: number } {
+    const data = new Float32Array(MAX_CASTERS * 4);
+    const list = frame.entities
+      .filter((e) => e.mode === 0 && e.kind <= 9 && e.alpha > 0.2)
+      .map((e) => ({ e, d: (e.x - cx) ** 2 + (e.z - cz) ** 2 }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, MAX_CASTERS);
+    list.forEach(({ e }, i) => {
+      data.set([e.x, e.y, e.z, Math.max(0.45, e.w * 0.42)], i * 4);
+    });
+    return { data, count: list.length };
+  }
+
   private packLights(extra: PointLight[], cx: number, cz: number): Float32Array {
     const out = new Float32Array(MAX_LIGHTS * 4);
     const lanterns = this.terrain.lanterns
@@ -450,8 +468,40 @@ export class InkRenderer {
   }
 
   private packEntities(frame: RenderFrame, eye: readonly number[]): number {
-    // 貼地者先畫，其餘由遠至近排序以正確混色
-    const list = frame.entities
+    // 為帶拖尾的飛劍／彈道補上流暢劍氣光絲實例，再依模式與遠近排序
+    const expanded: EntityInstance[] = [];
+    for (const e of frame.entities) {
+      expanded.push(e);
+      if (e.trail && e.trail.length > 0 && e.alpha > 0.05) {
+        const len = e.trail.length;
+        for (let k = 0; k < len; k++) {
+          const cur = e.trail[k];
+          const prev = k === 0 ? [e.x, e.y, e.z] : e.trail[k - 1];
+          const dx = prev[0] - cur[0];
+          const dy = prev[1] - cur[1];
+          const dz = prev[2] - cur[2];
+          const frac = (k + 1) / (len + 1);
+          const sz = Math.max(0.28, e.w * (0.42 * (1 - frac * 0.65)));
+          expanded.push({
+            x: (cur[0] + prev[0]) * 0.5,
+            y: (cur[1] + prev[1]) * 0.5,
+            z: (cur[2] + prev[2]) * 0.5,
+            w: sz,
+            h: sz,
+            kind: 26,
+            color: e.color,
+            angle: Math.atan2(dz, dx),
+            phase: 0.2 + frac * 0.72,
+            flash: 0,
+            extra: dy,
+            coreH: 0,
+            alpha: e.alpha * (1 - frac) * 0.65,
+            mode: 2,
+          });
+        }
+      }
+    }
+    const list = expanded
       .map((e) => ({ e, d: (e.x - eye[0]) ** 2 + (e.y - eye[1]) ** 2 + (e.z - eye[2]) ** 2 }))
       .sort((a, b) => (a.e.mode === 1 ? 0 : 1) - (b.e.mode === 1 ? 0 : 1) || b.d - a.d);
     const n = Math.min(list.length, MAX_INSTANCES);
@@ -475,6 +525,14 @@ export class InkRenderer {
       D[o + 13] = e.coreH;
       D[o + 14] = e.alpha;
       D[o + 15] = e.mode;
+      D[o + 16] = e.action ?? 0;
+      D[o + 17] = e.actionT ?? 0;
+      D[o + 18] = e.actionSide ?? 1;
+      D[o + 19] = e.yaw ?? 999;
+      D[o + 20] = e.dir ? e.dir[0] : 0;
+      D[o + 21] = e.dir ? e.dir[1] : 0;
+      D[o + 22] = e.dir ? e.dir[2] : 0;
+      D[o + 23] = e.dir ? 1 : 0;
     }
     return n;
   }

@@ -1,5 +1,5 @@
 // 把遊戲狀態轉成渲染層的 RenderFrame。
-import { DecalKind, EntityKind, EntityMode, type Camera, type Decal, type EntityInstance, type PointLight, type RenderFrame } from '../gfx';
+import { DecalKind, EntityAction, EntityKind, EntityMode, type Camera, type Decal, type EntityInstance, type PointLight, type RenderFrame } from '../gfx';
 import { CHUNK_WORLD } from '../world';
 import { TIERS } from './content/items';
 import { HERBS, HERB_IDS } from './content/alchemy';
@@ -8,6 +8,23 @@ import type { MonsterBody } from './content/monsters';
 import { CLASS_IDS } from './content/classes';
 import { MERCHANT_POS, type Game } from './game';
 import { skyNight } from './time';
+import type { PlayerAction } from './types';
+
+const ACTION_CODE: Record<PlayerAction, number> = {
+  idle: EntityAction.None,
+  swing: EntityAction.Swing,
+  thrust: EntityAction.Thrust,
+  cast: EntityAction.Cast,
+  guard: EntityAction.Guard,
+  dodge: EntityAction.Dodge,
+};
+
+/** 平滑的動作進度：0–1，以 smoothstep 去掉線性起止的生硬感（命中當幀仍為 0）。 */
+export function actionProgress(t: number, dur: number): number {
+  if (dur <= 0) return 0;
+  const x = Math.min(1, Math.max(0, t / dur));
+  return x * x * (3 - 2 * x);
+}
 
 const BODY_KIND: Record<MonsterBody, number> = {
   beast: EntityKind.Beast,
@@ -51,6 +68,11 @@ export function buildFrame(game: Game, camera: Camera, realTime: number): Render
         x: p.x, y: p.y, z: p.z, w: 1.5, h: 2.4, kind: EntityKind.Cultivator,
         color: p.cls.robe, angle: faceSign(p.facing), phase: p.animPhase, flash: p.flash,
         extra: CLASS_IDS.indexOf(p.classId), alpha: p.iframes > 0 && p.dodgeT > 0 ? 0.55 : 1,
+        action: ACTION_CODE[p.action],
+        actionT: actionProgress(p.actionT, p.actionDur),
+        actionSide: p.actionSide,
+        // 動作中面向出手方向，平時面向移動方向
+        yaw: p.action !== 'idle' ? p.actionDir : p.facing,
       }),
     );
   } else {
@@ -119,6 +141,9 @@ export function buildFrame(game: Game, camera: Camera, realTime: number): Render
         x: m.x, y: m.y, z: m.z, w: h * 1.6, h, kind: BODY_KIND[body], color: m.def.tint,
         angle: faceSign(m.brain.facing), phase: m.animPhase + realTime * (body === 'bird' || body === 'wisp' ? 2 : 0.3),
         flash: m.flash, coreH: CORE_H[body], alpha: fade,
+        yaw: m.brain.facing,
+        action: m.dash ? EntityAction.Lunge : m.telegraph ? EntityAction.Windup : EntityAction.None,
+        actionT: m.telegraph ? 1 - Math.max(0, m.telegraph.t) / m.telegraph.dur : 0,
       }),
     );
     if (m.telegraph && m.alive) {
@@ -139,8 +164,16 @@ export function buildFrame(game: Game, camera: Camera, realTime: number): Render
     const d3: [number, number, number] = [pr.dx, 0, pr.dz];
     const sx = d3[0] * right[0] + d3[2] * right[2];
     const sy = d3[0] * camUp[0] + d3[1] * camUp[1] + d3[2] * camUp[2];
+    const dir = pr.dir3 ?? [pr.dx, 0, pr.dz];
+    // 螢幕空間角度改用真正的 3D 飛行方向（含御劍弧線的俯仰與側擺）
+    const sx3 = dir[0] * right[0] + dir[1] * right[1] + dir[2] * right[2];
+    const sy3 = dir[0] * camUp[0] + dir[1] * camUp[1] + dir[2] * camUp[2];
     const big = pr.renderKind === EntityKind.PalmWave ? 3 : pr.renderKind === EntityKind.FireOrb ? 1.6 : 1.8;
-    entities.push(ent({ x: pr.x, y: pr.y, z: pr.z, w: big, h: big, kind: pr.renderKind, color: pr.color, angle: Math.atan2(sy, sx), phase: pr.traveled * 0.1, mode: EntityMode.Facing }));
+    entities.push(ent({
+      x: pr.x, y: pr.y, z: pr.z, w: big, h: big, kind: pr.renderKind, color: pr.color,
+      angle: Math.hypot(sx3, sy3) > 1e-3 ? Math.atan2(sy3, sx3) : Math.atan2(sy, sx), phase: pr.traveled * 0.1, mode: EntityMode.Facing,
+      yaw: Math.atan2(dir[2], dir[0]), dir: [dir[0], dir[1], dir[2]], trail: pr.trail ? pr.trail.map((q) => [q[0], q[1], q[2]] as [number, number, number]) : undefined,
+    }));
     if (pr.element === 'fire') lights.push({ x: pr.x, y: pr.y, z: pr.z, radius: 6 });
   }
 
@@ -173,7 +206,17 @@ export function buildFrame(game: Game, camera: Camera, realTime: number): Render
         const tz = Math.cos(ang);
         const sx = tx * right[0] + tz * right[2];
         const sy = tx * camUp[0] + tz * camUp[2];
-        entities.push(ent({ x: z.x + Math.cos(ang) * r, y: p.y + 1.1 + Math.sin(ang * 3) * 0.3, z: z.z + Math.sin(ang) * r, w: 1.3, h: 1.3, kind: EntityKind.FlyingSword, color: [0.42, 0.66, 0.5], angle: Math.atan2(sy, sx), mode: EntityMode.Facing, alpha: fade }));
+        const by = p.y + 1.1 + Math.sin(ang * 3) * 0.3;
+        // 環繞飛劍的切線方向與兩點短拖尾（沿圓周往回取樣）
+        const back = (dt: number): [number, number, number] => {
+          const a2 = ang - dt * 2.6;
+          return [z.x + Math.cos(a2) * r, p.y + 1.1 + Math.sin(a2 * 3) * 0.3, z.z + Math.sin(a2) * r];
+        };
+        entities.push(ent({
+          x: z.x + Math.cos(ang) * r, y: by, z: z.z + Math.sin(ang) * r, w: 1.3, h: 1.3, kind: EntityKind.FlyingSword, color: [0.42, 0.66, 0.5],
+          angle: Math.atan2(sy, sx), mode: EntityMode.Facing, alpha: fade,
+          yaw: Math.atan2(tz, tx), dir: [tx, 0, tz], trail: [back(0.04), back(0.08), back(0.12)],
+        }));
       }
       decals.push({ x: z.x, z: z.z, radius: z.radius, kind: DecalKind.Range, progress: 1, angle: 0, arc: 0, alpha: 0.6 * fade });
     } else if (a.visual === 'array') {
@@ -194,7 +237,18 @@ export function buildFrame(game: Game, camera: Camera, realTime: number): Render
       lights.push({ x: f.x, y: f.y + 3, z: f.z, radius: 14 * (1 - prog) });
       continue;
     }
-    entities.push(ent({ x: f.x, y: f.y, z: f.z, w: f.w, h: f.w, kind: f.kind, color: f.color, angle: f.angle, phase: prog, mode: f.mode, extra: f.extra, alpha: f.kind === EntityKind.Shield ? 1 - prog : 1 }));
+    const fe = ent({ x: f.x, y: f.y, z: f.z, w: f.w, h: f.w, kind: f.kind, color: f.color, angle: f.angle, phase: prog, mode: f.mode, extra: f.extra, alpha: f.kind === EntityKind.Shield ? 1 - prog : 1 });
+    // 劍雨落劍：垂直向下的飛劍
+    if (f.kind === EntityKind.FlyingSword) {
+      fe.dir = [0, -1, 0];
+      fe.trail = [[f.x, f.y + 0.8, f.z], [f.x, f.y + 1.6, f.z], [f.x, f.y + 2.4, f.z]];
+    }
+    // 刀光：extra 為揮劍側，轉成 actionSide 供渲染端判斷掃掠方向
+    if (f.kind === EntityKind.Slash) {
+      fe.actionSide = f.extra < 0 ? -1 : 1;
+      fe.actionT = prog;
+    }
+    entities.push(fe);
   }
 
   // 掉落

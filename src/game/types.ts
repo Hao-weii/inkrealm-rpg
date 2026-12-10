@@ -7,6 +7,9 @@ import type { Brain, ClassId, Element, Item, Mods, SkillRanks, Stats, StatusEffe
 import type { HerbBag } from './rules/vial';
 import type { PillBag } from './rules/alchemy';
 
+/** 玩家動作狀態（渲染用的姿勢；不寫入存檔） */
+export type PlayerAction = 'idle' | 'swing' | 'thrust' | 'cast' | 'guard' | 'dodge';
+
 export interface PlayerState {
   classId: ClassId;
   cls: ClassDef;
@@ -30,6 +33,12 @@ export interface PlayerState {
   iframes: number;
   parryT: number;
   castLock: number;
+  /** 目前動作與其已進行秒數、總長、揮劍側（連段交替）、朝向 */
+  action: PlayerAction;
+  actionT: number;
+  actionDur: number;
+  actionSide: 1 | -1;
+  actionDir: number;
   combatT: number;
   flash: number;
   hurtT: number;
@@ -110,6 +119,12 @@ export interface Projectile {
   attack?: MonsterAttack;
   sourceLevel?: number;
   sourceUid?: number;
+  /** 御劍弧線（飛劍類）：起點、直線方向上的弧段長度、側向弧幅、起手抬升與巡航高度 */
+  arc?: { ox: number; oz: number; oy: number; len: number; side: number; lift: number; cruise: number };
+  /** 3D 飛行方向（單位向量，由實際位移求得） */
+  dir3?: [number, number, number];
+  /** 拖尾點（新 → 舊） */
+  trail?: [number, number, number][];
 }
 
 export interface Strike {

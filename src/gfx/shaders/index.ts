@@ -18,6 +18,6 @@ export const SHADERS: Record<'world' | 'contour' | 'entity' | 'wash', ShaderSour
   wash: { name: 'Pass4 Wash, Mist & Paper', vs: FULLSCREEN_VS, fs: WASH_FS },
 };
 
-export { MAX_LANDMARKS, MAX_FLOATERS } from './world';
+export { MAX_LANDMARKS, MAX_FLOATERS, MAX_CASTERS } from './world';
 export { MAX_DECALS } from './contour';
 export { MAX_LIGHTS } from './wash';

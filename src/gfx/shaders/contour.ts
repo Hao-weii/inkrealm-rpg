@@ -146,6 +146,46 @@ vec2 decalAt(vec3 p) {
   return vec2(ink, red);
 }
 
+// 草叢小筆觸（參考 Brushwild grassTufts：在草地加上清晰細緻的墨綠草芽）
+float grassTufts(vec2 p, float amount) {
+  if (amount < 0.05) return 0.0;
+  vec2 g = p / 1.45;
+  vec2 cell = floor(g);
+  vec2 r = hash22(cell);
+  if (r.x > amount * 0.34) return 0.0;
+  vec2 q = (g - cell - vec2(0.25 + 0.5 * r.y, 0.25 + 0.5 * fract(r.x * 9.3))) * 1.45;
+  float m = 0.0;
+  for (int k = -1; k <= 1; k++) {
+    float lean = float(k) * 0.52 + (r.y - 0.5) * 0.4;
+    float h = 0.16 + 0.12 * fract(r.x * 13.7 + float(k) * 0.37);
+    vec2 b = vec2(lean * h, h);
+    float tt = clamp(dot(q, b) / dot(b, b), 0.0, 1.0);
+    float dist = length(q - b * tt);
+    m = max(m, (1.0 - smoothstep(0.014, 0.032, dist)) * mix(1.0, 0.45, tt));
+  }
+  return m;
+}
+
+// 統一斜向手繪筆觸排線（加入紙面微抖動與紙齒顆粒，避免大面積斜坡出現機械直線條紋）
+float hatchStroke(vec2 px, float density) {
+  if (density < 0.05) return 0.0;
+  float ang = 1.08;
+  vec2 dir = vec2(cos(ang), sin(ang));
+  vec2 perp = vec2(-dir.y, dir.x);
+  vec2 w = (vec2(vnoise(px * 0.04), vnoise(px * 0.04 + 17.3)) - 0.5) * 4.0;
+  vec2 q = px + w;
+  float pitch = 4.6;
+  float across = dot(q, perp) / pitch;
+  float along = dot(q, dir) / pitch;
+  float row = floor(across + 0.5);
+  float fy = abs(across - row);
+  float rw = mix(0.16, 0.38, clamp(density, 0.0, 1.0));
+  float line = 1.0 - smoothstep(rw * 0.35, rw, fy);
+  float tooth = vnoise(px * 0.35) * 0.55 + vnoise(vec2(along * 0.16, row * 0.83)) * 0.45;
+  float mask = smoothstep(0.58 - density * 0.42, 0.86 - density * 0.22, tooth);
+  return line * mask * density * 0.78;
+}
+
 void main() {
   vec4 g0 = texture(uG0, vUv);
   vec4 g1 = texture(uG1, vUv);
@@ -155,35 +195,32 @@ void main() {
   float mat = g2.g * 32.0;
   bool sky = mat < 0.5;
 
-  // 筆壓：沿螢幕的低頻噪點，讓線條有粗細變化
+  // 俐落緊緻的焦墨勾邊（對齊 Brushwild 銳利線條：1.0–1.6 texel，徹底去除 6px 糊邊）
   vec2 px = vUv / uTexel;
-  float press = 0.55 + 0.9 * vnoise(px / 37.0 + vec2(uTime * 0.02, 0.0));
-  float distW = sky ? 1.0 : mix(1.8, 0.7, smoothstep(8.0, 140.0, t));
-
-  // 曲率：鄰近法線差異
-  vec3 nx1 = normalAt(vUv + vec2(uTexel.x, 0.0));
-  vec3 nx0 = normalAt(vUv - vec2(uTexel.x, 0.0));
-  vec3 ny1 = normalAt(vUv + vec2(0.0, uTexel.y));
-  vec3 ny0 = normalAt(vUv - vec2(0.0, uTexel.y));
-  float curvature = clamp(length(nx1 - nx0) + length(ny1 - ny0), 0.0, 2.0);
-
-  // 劍氣長城：焦墨重勾，線條更粗更濃
+  vec2 wob = (vec2(vnoise(px * 0.06), vnoise(px * 0.06 + 9.3)) - 0.5) * 0.85 * uTexel;
+  float press = 0.78 + 0.26 * vnoise(px * 0.035);
+  float distW = sky ? 1.0 : mix(1.25, 0.75, smoothstep(10.0, 110.0, t));
   bool wallMat = abs(mat - 16.0) < 0.5;
-  float radius = uInkScale * distW * press * (1.0 + curvature * 0.8) * (wallMat ? 1.7 : 1.0);
+  float rPx = clamp(uInkScale * distW * (wallMat ? 1.35 : 1.0), 0.85, 1.65);
+
   float edge = 0.0;
-  for (int i = 0; i < 8; i++) {
-    float a = float(i) * 0.7854;
-    vec2 o = vec2(cos(a), sin(a)) * radius * uTexel;
-    vec4 s = texture(uG1, vUv + o);
-    float dt = abs(s.w - t) / max(min(s.w, t), 0.5);
-    float de = smoothstep(0.06, 0.18, dt);
-    float ne = smoothstep(0.35, 0.7, 1.0 - dot(s.xyz, n));
-    if (sky && s.w > 1e3) { de = 0.0; ne = 0.0; }
-    edge = max(edge, max(de, ne * 0.85));
+  float farN = t;
+  vec2 dirs[4] = vec2[4](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
+  for (int i = 0; i < 4; i++) {
+    vec2 uvN = vUv + wob + dirs[i] * rPx * uTexel;
+    vec4 s1 = texture(uG1, uvN);
+    vec4 s2 = texture(uG2, uvN);
+    float smat = s2.g * 32.0;
+    farN = max(farN, s1.w);
+    float dt = (s1.w - t) / max(t, 0.8);
+    // 僅在前景色塊側描邊，線條乾淨不雙重糊開，柔化反鋸齒
+    float de = smoothstep(0.035, 0.14, dt);
+    float ne = smoothstep(0.3, 0.74, 1.0 - dot(s1.xyz, n)) * step(1.5, mat);
+    float me = (abs(smat - mat) > 0.5 && s1.w >= t * 0.985) ? 0.86 : 0.0;
+    if (sky && s1.w > 1e3) { de = 0.0; ne = 0.0; me = 0.0; }
+    edge = max(edge, max(max(de, me), ne * 0.8));
   }
-  // 斷筆：線條偶爾留白
-  float breakNoise = vnoise(px / 9.0 + 11.0);
-  edge *= smoothstep(0.12, 0.3, breakNoise);
+  edge *= press * (1.0 - 0.55 * smoothstep(45.0, 140.0, t));
 
   float ink = 0.0;
   vec3 pigment = vec3(1.0);
@@ -196,51 +233,67 @@ void main() {
     float slope = g2.a;
     float ao = g2.r;
 
-    // 淡彩：與宣紙相乘，亮處留白
-    float washAmt = mix(0.75, 0.35, smoothstep(0.55, 1.0, lit));
+    // 保留飽滿溫潤的水彩淡彩（避免把平地洗成死白米色）
+    float washAmt = mix(0.95, 0.76, smoothstep(0.65, 1.0, lit));
     pigment = mix(vec3(1.0), g0.rgb, washAmt);
 
-    // 暗面淡墨渲染
-    float shade = (1.0 - lit) * 0.5 + (1.0 - ao) * 0.6;
-    ink = shade * 0.55;
+    // 背光面與投影處改用細緻斜向手繪排線＋柔暗色（取代髒灰平塗）
+    float shade = clamp((1.0 - lit) * 0.75 + (1.0 - ao) * 0.45, 0.0, 1.0);
+    float hLine = hatchStroke(px, smoothstep(0.22, 0.85, shade));
+    pigment = mix(pigment, pigment * vec3(0.76, 0.78, 0.85), shade * 0.42);
+    ink = max(ink, hLine * 0.42);
 
-    // 飛白皴法：陡坡與暗面，沿坡向的乾筆紋
-    bool rocky = mat < 1.5 || mat == 5.0 || mat == 11.0 || mat == 12.0 || wallMat;
+    // 草地細筆草芽（近中景清晰點綴）
+    if (mat > 0.5 && mat < 1.5 && slope < 0.25 && t < 55.0) {
+      float greenness = clamp((g0.g - g0.r) * 6.0 + 0.4, 0.0, 1.0);
+      float tuft = grassTufts(wpos.xz, greenness * (1.0 - smoothstep(32.0, 55.0, t)));
+      pigment = mix(pigment, vec3(0.24, 0.46, 0.3), tuft * 0.72);
+      ink = max(ink, tuft * 0.28);
+    }
+
+    // 飛白皴法：山崖陡坡處乾淨有力的斧劈皴
+    bool rocky = (mat < 1.5 && slope > 0.28) || mat == 5.0 || mat == 11.0 || mat == 12.0 || wallMat;
     if (rocky) {
       vec2 across = normalize(vec2(-n.z, n.x) + 1e-4);
       float u = dot(wpos.xz, across);
       float v = wpos.y;
-      float stroke = smoothstep(0.45, 0.7, fbm3(vec2(u * 0.9, v * 0.12)));
-      float dry = step(0.38, vnoise(vec2(u * 7.0, v * 0.6))); // 飛白縫隙
-      float where = smoothstep(0.3, 0.65, slope) * (0.4 + 0.6 * (1.0 - lit));
-      ink = max(ink, stroke * dry * where * 0.85);
-      // 遠處皴紋淡化
-      ink *= mix(1.0, 0.6, smoothstep(60.0, 200.0, t));
+      float stroke = smoothstep(0.5, 0.75, fbm3(vec2(u * 0.85, v * 0.16)));
+      float dry = step(0.45, vnoise(vec2(u * 6.0, v * 0.7)));
+      float where = smoothstep(0.32, 0.65, slope) * (0.35 + 0.65 * (1.0 - lit));
+      ink = max(ink, stroke * dry * where * 0.65 * mix(1.0, 0.45, smoothstep(55.0, 160.0, t)));
     }
-    if (mat == 2.0) ink = max(ink, 0.45); // 竹以墨寫
-    if (mat == 3.0) ink = max(ink, 0.35 + 0.3 * step(0.5, vnoise(wpos.xz * 2.0 + wpos.y)));
+    if (mat == 2.0) ink = max(ink, 0.28);
+    if (mat == 3.0 || mat == 19.0) {
+      // 樹冠葉脈點墨
+      float leafMark = smoothstep(0.66, 0.84, vnoise(wpos.xz * 2.2 + wpos.y * 1.4)) * (1.0 - lit * 0.5);
+      ink = max(ink, leafMark * 0.38);
+    }
     if (mat == 6.0) {
-      // 水面：橫向淡墨水紋
-      float wave = smoothstep(0.85, 1.0, sin(wpos.z * 1.3 + fbm3(wpos.xz * 0.2) * 6.0 + uTime));
-      ink = wave * 0.25;
-      pigment = mix(vec3(1.0), g0.rgb, 0.5);
+      // 清晰水波筆觸線
+      vec2 wg = vec2((wpos.x + uTime * 0.35) / 2.2, wpos.z / 0.9);
+      vec2 wc = floor(wg);
+      vec2 wr = hash22(wc);
+      vec2 wq = (wg - wc - 0.5) * vec2(2.2, 0.9);
+      float wy = 0.04 * sin(wq.x * 6.0 + wr.y * 6.28);
+      float wave = (1.0 - smoothstep(0.015, 0.038, abs(wq.y - wy))) * step(abs(wq.x), 0.35 + 0.35 * wr.y) * step(wr.x, 0.42);
+      pigment = mix(pigment, vec3(0.24, 0.46, 0.58), wave * 0.6);
+      ink = max(ink, wave * 0.28);
     }
     if (wallMat) {
-      // 牆磚橫縫的乾筆皴擦
       float course = smoothstep(0.05, 0.0, abs(fract(wpos.y * 1.1) - 0.5) - 0.45);
-      ink = max(ink, course * 0.35 * step(0.4, vnoise(vec2(wpos.x * 2.0, wpos.y * 9.0))));
+      ink = max(ink, course * 0.35 * step(0.42, vnoise(vec2(wpos.x * 2.0, wpos.y * 9.0))));
     }
-    if (mat == 17.0) ink = max(ink, 0.7); // 空間裂縫：濃墨
-    if (mat == 10.0 || (g2.b > 0.5 && mat != 17.0)) ink *= 0.2;
+    if (mat == 17.0) ink = max(ink, 0.72);
+    if (mat == 10.0 || (g2.b > 0.5 && mat != 17.0)) ink *= 0.15;
 
     // 地面陣紋
     vec2 dec = decalAt(wpos);
     ink = max(ink, dec.x);
     pigment = mix(pigment, SEAL_RED, clamp(dec.y, 0.0, 1.0));
-    ink = mix(ink, ink * 0.4, clamp(dec.y, 0.0, 1.0));
+    ink = mix(ink, ink * 0.35, clamp(dec.y, 0.0, 1.0));
   }
 
-  ink = max(ink, edge * (sky ? 0.0 : (wallMat ? 1.0 : 0.95)));
+  ink = max(ink, edge * (sky ? 0.0 : (wallMat ? 0.96 : 0.9)));
   oInk = vec4(pigment, clamp(ink, 0.0, 1.0));
 }
 `;

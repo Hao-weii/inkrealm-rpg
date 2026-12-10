@@ -130,7 +130,7 @@ export function TitleScreen({ save, saveError, fresh, settings, onSettings, onCo
                   role="radio"
                   aria-checked={pick === id}
                   aria-pressed={pick === id}
-                  aria-label={`${c.name}，${c.lineage}${c.title}，資源：${c.resource.name}`}
+                  aria-label={`${c.name}，${c.lineage}・${c.title}，資源：${c.resource.name}`}
                   onClick={() => {
                     onClick();
                     setPick(id);
@@ -152,7 +152,7 @@ export function TitleScreen({ save, saveError, fresh, settings, onSettings, onCo
           <div class="row class-foot">
             <div class="class-detail scroll plain" aria-live="polite">
               <strong>
-                {cls.name}・{cls.lineage}{cls.title}
+                {cls.name}・{cls.lineage}・{cls.title}
               </strong>
               {cls.sandbox ? '（天生 99 層）' : ''}
               <p>{cls.desc}</p>

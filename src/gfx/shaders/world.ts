@@ -8,6 +8,7 @@ const f = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n)
 
 export const MAX_LANDMARKS = 16;
 export const MAX_FLOATERS = 8;
+export const MAX_CASTERS = 16;
 
 export const WORLD_FS = /* glsl */ `${HEADER}
 in vec2 vUv;
@@ -32,6 +33,8 @@ uniform vec3 uBiomeWash[${BIOME_COUNT}];
 uniform vec4 uLandmarks[${MAX_LANDMARKS}]; // xyz 位置, w 種類（0 無、1 亭、2 秘境門、3 石碑、4 廊橋、5 古槐）
 uniform vec4 uLandmarkRot[${MAX_LANDMARKS}]; // x 旋轉, y 縮放
 uniform vec4 uFloaters[${MAX_FLOATERS}];    // xyz 中心, w 半徑
+uniform vec4 uCasters[${MAX_CASTERS}];      // xyz 角色/妖獸腳底位置, w 陰影半徑
+uniform int uCasterCount;
 
 ${NOISE}
 
@@ -130,16 +133,21 @@ vec2 propSDF(int kind, vec3 q, float s, float hsh) {
       float sway = sin(uTime * 1.3 + hsh * 10.0 + fk) * 0.25;
       vec3 top = vec3(off.x + lean + sway, 8.5 * s - fk * 0.8, off.y + sway * 0.5);
       d = min(d, sdCapsule(q, vec3(off.x, 0.0, off.y), top, 0.07 * s));
-      d = min(d, sdEllipsoid(q - top - vec3(0.25, -0.6, 0.0), vec3(0.9, 0.25, 0.5) * s));
+      float bLeaf = sdEllipsoid(q - top - vec3(0.25, -0.6, 0.0), vec3(0.95, 0.28, 0.58) * s)
+                  + (vnoise(q.xz * 3.2 + q.y * 2.1 + fk * 4.0) - 0.5) * 0.18 * s;
+      d = min(d, bLeaf * 0.85);
     }
     res = vec2(d, M_BAMBOO);
-  } else if (kind == 2) { // 松：斜幹 + 雲片狀樹冠
-    vec3 top = vec3(0.6 * s, 4.2 * s, 0.2 * s);
-    vec2 r = vec2(sdCapsule(q, vec3(0.0), top, 0.22 * s), M_WOOD);
-    float c = sdEllipsoid(q - top - vec3(0.4, 0.3, 0.0) * s, vec3(2.0, 0.5, 1.6) * s);
-    c = min(c, sdEllipsoid(q - top - vec3(-0.9, -1.1, 0.3) * s, vec3(1.4, 0.4, 1.2) * s));
-    c = min(c, sdEllipsoid(q - top - vec3(0.0, 1.0, -0.2) * s, vec3(1.2, 0.35, 1.0) * s));
-    res = opU(r, vec2(c, M_FOLIAGE));
+  } else if (kind == 2) { // 松：斜幹 + 層疊針葉雲冠（微擾動避免塑膠感）
+    vec3 top = vec3(0.55 * s, 4.1 * s, 0.2 * s);
+    vec2 r = vec2(sdCapsule(q, vec3(0.0), top, 0.24 * s), M_WOOD);
+    r = opU(r, vec2(sdCapsule(q, vec3(0.35, 2.7, 0.1) * s, vec3(-0.75, 3.2, 0.25) * s, 0.11 * s), M_WOOD));
+    float leafN = (vnoise(q.xz * 2.2 + q.y * 1.9 + hsh * 13.0) - 0.5) * 0.26 * s;
+    float c = sdEllipsoid(q - top - vec3(0.35, 0.35, 0.0) * s, vec3(2.05, 0.58, 1.7) * s);
+    c = smin(c, sdEllipsoid(q - top - vec3(-0.95, -0.9, 0.25) * s, vec3(1.5, 0.48, 1.3) * s), 0.25 * s);
+    c = smin(c, sdEllipsoid(q - top - vec3(0.0, 1.05, -0.15) * s, vec3(1.3, 0.44, 1.15) * s), 0.25 * s);
+    c += leafN;
+    res = opU(r, vec2(c * 0.82, M_FOLIAGE));
   } else if (kind == 3) { // 桃樹
     vec2 r = vec2(sdCapsule(q, vec3(0.0), vec3(0.2, 2.4, 0.0) * s, 0.2 * s), M_WOOD);
     float c = sdEllipsoid(q - vec3(0.2, 3.4, 0.0) * s, vec3(1.8, 1.3, 1.8) * s);
@@ -383,13 +391,13 @@ vec2 sceneObjects(vec3 p, bool nearGround) {
 }
 
 vec3 objNormal(vec3 p, bool nearGround) {
-  const vec2 k = vec2(1.0, -1.0);
-  const float e = 0.01;
-  return normalize(
-    k.xyy * sceneObjects(p + k.xyy * e, nearGround).x +
-    k.yyx * sceneObjects(p + k.yyx * e, nearGround).x +
-    k.yxy * sceneObjects(p + k.yxy * e, nearGround).x +
-    k.xxx * sceneObjects(p + k.xxx * e, nearGround).x);
+  int zero = min(int(uTime * 0.0), 0);
+  vec3 n = vec3(0.0);
+  for (int i = zero; i < 4; i++) {
+    vec3 e = 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
+    n += e * sceneObjects(p + e * 0.015, nearGround).x;
+  }
+  return normalize(n);
 }
 
 vec3 terrainNormal(vec2 xz) {
@@ -439,7 +447,8 @@ void main() {
   bool hit = false;
   bool hitTerrain = false;
   float kStep = uRealm == 1 ? 0.35 : 0.55;
-  for (int i = 0; i < 160; i++) {
+  int zero = min(int(uTime * 0.0), 0);
+  for (int i = zero; i < 160; i++) {
     vec3 p = ro + rd * t;
     float h = terrainH(p.xz);
     float dT = (p.y - h) * kStep;
@@ -492,9 +501,19 @@ void main() {
   vec3 wash = mix(mix(wa, wb, wf.x), mix(wc, wd, wf.x), wf.y);
 
   if (mat == M_WATER) {
-    float rip = fbm3(p.xz * 0.3 + vec2(uTime * 0.2, uTime * 0.13));
-    n = normalize(vec3((rip - 0.5) * 0.25, 1.0, (fbm3(p.zx * 0.3 - uTime * 0.17) - 0.5) * 0.25));
-    albedo = mix(vec3(0.62, 0.76, 0.78), vec3(0.45, 0.62, 0.7), rip);
+    float bedH = terrainH(p.xz);
+    float wDepth = max(uWater - bedH, 0.0);
+    float rip = fbm3(p.xz * 0.35 + vec2(uTime * 0.18, uTime * 0.12));
+    n = normalize(vec3((rip - 0.5) * 0.18, 1.0, (fbm3(p.zx * 0.35 - uTime * 0.15) - 0.5) * 0.18));
+    vec3 shallowCol = vec3(0.54, 0.75, 0.74);
+    vec3 deepCol = vec3(0.28, 0.52, 0.62);
+    albedo = mix(shallowCol, deepCol, smoothstep(0.15, 2.8, wDepth));
+    albedo = mix(albedo, vec3(0.62, 0.8, 0.82), rip * 0.22);
+    // 岸邊細白水沫
+    float wob = vnoise(p.xz * 1.4 + uTime * 0.25);
+    float foam = (1.0 - smoothstep(0.05, 0.22 + 0.12 * wob, wDepth));
+    float ring = smoothstep(0.75, 0.92, sin(wDepth * 10.0 - uTime * 1.6 + wob * 3.5)) * (1.0 - smoothstep(0.25, 1.1, wDepth)) * 0.5;
+    albedo = mix(albedo, vec3(0.95, 0.94, 0.9), clamp(foam + ring, 0.0, 1.0));
     slope = 0.0;
   } else if (hitTerrain) {
     n = terrainNormal(p.xz);
@@ -517,12 +536,17 @@ void main() {
       }
     } else {
       float h = p.y;
-      albedo = wash;
-      // 陡坡露出岩石，高處覆雪（宣紙留白）
-      albedo = mix(albedo, vec3(0.62, 0.6, 0.56), smoothstep(0.35, 0.7, slope));
-      albedo = mix(albedo, STONE_GREEN_W, smoothstep(uWater + 2.5, uWater + 0.5, h) * 0.6);
+      // 溫潤青綠草地與土坡基調（避免大片空洞米白）
+      float patchN = fbm3(p.xz * 0.08 + 1.9);
+      float microN = vnoise(p.xz * 0.85 + 5.2);
+      vec3 meadow = mix(vec3(0.74, 0.81, 0.68), vec3(0.62, 0.74, 0.58), patchN);
+      albedo = mix(wash, meadow, 0.42);
+      albedo = mix(albedo, albedo * vec3(0.93, 0.96, 0.89), microN * 0.35);
+      // 陡坡露出青灰山岩，低窪水畔偏苔綠，高處覆雪
+      albedo = mix(albedo, vec3(0.54, 0.52, 0.48), smoothstep(0.28, 0.65, slope));
+      albedo = mix(albedo, STONE_GREEN_W, smoothstep(uWater + 2.8, uWater + 0.3, h) * 0.55);
       float snow = smoothstep(62.0, 80.0, h + fbm3(p.xz * 0.05) * 10.0) * (1.0 - smoothstep(0.5, 0.8, slope));
-      albedo = mix(albedo, vec3(1.0), snow);
+      albedo = mix(albedo, vec3(0.98, 0.97, 0.95), snow);
       // 血色禁地：赤紅丹霞的水平層理
       float danxia = biome == 2 ? 1.0 : 0.0;
       if (danxia > 0.5) {
@@ -531,50 +555,77 @@ void main() {
         albedo = mix(albedo, rock, smoothstep(0.12, 0.5, slope) * 0.9);
         albedo = mix(albedo, vec3(0.84, 0.46, 0.36), 0.25);
       }
-      if (tile == 2) {
+      // 平滑道路遮罩（雙線性取樣＋微擾動，徹底消除方塊鋸齒階梯）
+      vec2 rg = (p.xz - uHmOrigin) / uHmCell - 0.5 + (vec2(vnoise(p.xz * 0.45), vnoise(p.zx * 0.45 + 11.3)) - 0.5) * 0.32;
+      ivec2 r0 = clamp(ivec2(floor(rg)), ivec2(0), ivec2(uHmSize - 3));
+      vec2 rf = clamp(rg - vec2(r0), 0.0, 1.0);
+      float ra = abs(texelFetch(uInfo, r0, 0).g * 255.0 - 2.0) < 0.5 ? 1.0 : 0.0;
+      float rb = abs(texelFetch(uInfo, r0 + ivec2(1, 0), 0).g * 255.0 - 2.0) < 0.5 ? 1.0 : 0.0;
+      float rc = abs(texelFetch(uInfo, r0 + ivec2(0, 1), 0).g * 255.0 - 2.0) < 0.5 ? 1.0 : 0.0;
+      float rd2 = abs(texelFetch(uInfo, r0 + ivec2(1, 1), 0).g * 255.0 - 2.0) < 0.5 ? 1.0 : 0.0;
+      float roadRaw = mix(mix(ra, rb, rf.x), mix(rc, rd2, rf.x), rf.y);
+      float roadMask = smoothstep(0.36, 0.58, roadRaw);
+      float roadCurb = smoothstep(0.28, 0.4, roadRaw) * (1.0 - smoothstep(0.46, 0.62, roadRaw));
+      if (roadMask > 0.01 || roadCurb > 0.01) {
         if (biome == 4) {
-          // 驪珠洞天青石板老街：錯縫鋪砌的石板與石縫
+          // 驪珠洞天青石板老街：錯縫石板、深墨縫線與緣石
           vec2 sp = p.xz * vec2(0.55, 0.8);
           sp.x += step(1.0, mod(floor(sp.y), 2.0)) * 0.5;
           vec2 sf = fract(sp);
-          float seam = smoothstep(0.06, 0.0, min(min(sf.x, 1.0 - sf.x), min(sf.y, 1.0 - sf.y)));
-          float tone = hash12(floor(sp)) * 0.08;
-          albedo = mix(vec3(0.6, 0.64, 0.66) - tone, vec3(0.36, 0.38, 0.4), seam);
+          float seam = smoothstep(0.065, 0.01, min(min(sf.x, 1.0 - sf.x), min(sf.y, 1.0 - sf.y)));
+          float tone = (hash12(floor(sp)) - 0.5) * 0.12;
+          vec3 slab = mix(vec3(0.68, 0.71, 0.72) + tone, vec3(0.32, 0.35, 0.38), seam);
+          albedo = mix(albedo, slab, roadMask);
+          albedo = mix(albedo, vec3(0.46, 0.49, 0.48), roadCurb * 0.6);
         } else {
-          albedo = mix(albedo, vec3(0.83, 0.77, 0.66), 0.7); // 古道
+          vec3 dirt = mix(vec3(0.82, 0.74, 0.6), vec3(0.72, 0.63, 0.49), microN);
+          albedo = mix(albedo, dirt, roadMask * 0.82);
         }
       }
-      // 青綠淡彩：低頻、柔和的大片暈染（取代生硬斑點）
-      float dots = smoothstep(0.5, 0.85, fbm3(p.xz * 0.11 + 3.7)) * (1.0 - slope);
-      albedo = mix(albedo, STONE_BLUE_W, dots * 0.12);
+      // 青綠山氣淡彩
+      float dots = smoothstep(0.52, 0.85, fbm3(p.xz * 0.11 + 3.7)) * (1.0 - slope) * (1.0 - roadMask);
+      albedo = mix(albedo, STONE_BLUE_W, dots * 0.14);
     }
   } else {
     bool near = p.y < terrainH(p.xz) + 10.0;
     n = objNormal(p, near);
-    ao = 0.85;
+    ao = 0.88;
     slope = 1.0 - abs(n.y);
     if (mat == M_BAMBOO) {
-      albedo = vec3(0.42, 0.62, 0.48);
-      // 竹節
-      if (fract(p.y * 0.8) < 0.06) albedo *= 0.5;
+      albedo = mix(vec3(0.34, 0.58, 0.4), vec3(0.48, 0.7, 0.48), smoothstep(-0.2, 0.7, n.y));
+      if (fract(p.y * 0.8) < 0.065) albedo *= 0.45;
+    } else if (mat == M_FOLIAGE) {
+      // 松針葉簇微擾動與頂部受光漸層
+      vec3 j = vec3(vnoise(p.xz * 2.4 + 1.7), vnoise(p.xy * 2.4 + 5.3), vnoise(p.zy * 2.4 + 9.1)) - 0.5;
+      n = normalize(n + j * 0.55 + vec3(0.0, 0.15, 0.0));
+      albedo = mix(vec3(0.24, 0.44, 0.36), vec3(0.42, 0.63, 0.47), smoothstep(-0.2, 0.75, n.y));
+    } else if (mat == M_PEACH) {
+      vec3 j = vec3(vnoise(p.xz * 2.6 + 3.1), vnoise(p.xy * 2.6 + 7.2), vnoise(p.zy * 2.6 + 2.4)) - 0.5;
+      n = normalize(n + j * 0.45);
+      albedo = mix(vec3(0.86, 0.56, 0.62), vec3(0.97, 0.78, 0.8), smoothstep(-0.2, 0.7, n.y));
+    } else if (mat == M_WOOD) {
+      float grain = vnoise(vec2(p.x * 3.0 + p.z * 3.0, p.y * 1.4));
+      albedo = mix(vec3(0.46, 0.32, 0.22), vec3(0.6, 0.44, 0.31), grain);
+    } else if (mat == M_ROCK) {
+      float cr = vnoise(p.xz * 1.6 + p.y * 1.2);
+      albedo = mix(vec3(0.58, 0.56, 0.52), vec3(0.72, 0.7, 0.65), cr);
+    } else if (mat == M_ROOF) {
+      // 青瓦屋面瓦楞條紋
+      float tileRib = smoothstep(0.35, 0.85, sin(atan(n.z, n.x) * 28.0 + (p.x + p.z) * 2.2) * 0.5 + 0.5);
+      albedo = mix(vec3(0.28, 0.34, 0.4), vec3(0.42, 0.49, 0.55), tileRib * 0.55);
     }
-    else if (mat == M_FOLIAGE) albedo = vec3(0.3, 0.47, 0.42);
-    else if (mat == M_PEACH) albedo = vec3(0.95, 0.7, 0.72);
-    else if (mat == M_WOOD) albedo = vec3(0.45, 0.38, 0.32);
-    else if (mat == M_ROCK) albedo = vec3(0.66, 0.64, 0.6);
-    else if (mat == M_ROOF) albedo = vec3(0.34, 0.38, 0.42);
-    else if (mat == M_ICE) albedo = vec3(0.78, 0.9, 0.95);
-    else if (mat == M_METAL) albedo = vec3(0.58, 0.6, 0.63);
-    else if (mat == M_LANTERN) { albedo = vec3(1.0, 0.86, 0.6); emissive = 1.0; }
+    else if (mat == M_ICE) albedo = vec3(0.76, 0.9, 0.96);
+    else if (mat == M_METAL) albedo = vec3(0.58, 0.62, 0.66);
+    else if (mat == M_LANTERN) { albedo = vec3(1.0, 0.86, 0.55); emissive = 1.0; }
     else if (mat == M_FLOATER) {
-      albedo = mix(vec3(0.5, 0.56, 0.52), vec3(0.42, 0.6, 0.5), smoothstep(0.6, 0.9, n.y));
+      albedo = mix(vec3(0.48, 0.54, 0.5), vec3(0.38, 0.58, 0.46), smoothstep(0.55, 0.88, n.y));
     }
-    else if (mat == M_GATE) { albedo = vec3(0.6, 0.6, 0.66); emissive = 0.35; }
+    else if (mat == M_GATE) { albedo = vec3(0.6, 0.62, 0.68); emissive = 0.35; }
     else if (mat == M_SWALL) {
       // 蒼茫古牆：青灰牆磚、牆面朱紅劍意符文
       float course = smoothstep(0.04, 0.0, abs(fract(p.y * 1.1) - 0.5) - 0.46);
-      float brickTone = hash12(floor(vec2(p.x * 0.7 + floor(p.y * 1.1) * 0.5, p.y * 1.1))) * 0.07;
-      albedo = mix(vec3(0.64, 0.64, 0.62) - brickTone, vec3(0.42, 0.42, 0.42), course * 0.5);
+      float brickTone = hash12(floor(vec2(p.x * 0.7 + floor(p.y * 1.1) * 0.5, p.y * 1.1))) * 0.08;
+      albedo = mix(vec3(0.66, 0.65, 0.62) - brickTone, vec3(0.38, 0.38, 0.39), course * 0.55);
       if (abs(n.y) < 0.6) {
         float u = p.x * 0.55;
         float rune = wallRune(vec2(u, (p.y - SW_PLATEAU) * 0.55));
@@ -584,14 +635,35 @@ void main() {
       }
     }
     else if (mat == M_RIFT) { albedo = vec3(0.32, 0.16, 0.42); emissive = 0.8; }
-    else if (mat == M_BANNER) albedo = vec3(0.78, 0.24, 0.14);
-    else if (mat == M_LOCUST) albedo = mix(vec3(0.36, 0.46, 0.36), vec3(0.5, 0.58, 0.42), smoothstep(-0.2, 0.8, n.y));
+    else if (mat == M_BANNER) albedo = vec3(0.8, 0.25, 0.15);
+    else if (mat == M_LOCUST) {
+      vec3 j = vec3(vnoise(p.xz * 2.0 + 1.1), vnoise(p.xy * 2.0 + 4.2), vnoise(p.zy * 2.0 + 8.3)) - 0.5;
+      n = normalize(n + j * 0.5);
+      albedo = mix(vec3(0.3, 0.46, 0.34), vec3(0.5, 0.64, 0.44), smoothstep(-0.2, 0.8, n.y));
+    }
   }
 
   vec3 L = normalize(uSunDir);
   float diff = clamp(dot(n, L), 0.0, 1.0);
   float hemi = 0.5 + 0.5 * n.y;
-  float lit = clamp(diff * 0.7 + hemi * 0.35, 0.0, 1.0) * ao;
+  float sh = 1.0;
+  // 地標投射軟陰影（單次取樣避免 HLSL/FXC 展開過慢）與角色腳底接觸投影
+  if (hitTerrain && t < 90.0) {
+    float ld1 = landmarkSDF(p + L * 2.2).x;
+    float ld2 = landmarkSDF(p + L * 5.0).x;
+    sh = min(sh, clamp(ld1 * 0.9, 0.25, 1.0));
+    sh = min(sh, clamp(ld2 * 0.45, 0.35, 1.0));
+    for (int i = 0; i < ${MAX_CASTERS}; i++) {
+      if (i >= uCasterCount) break;
+      vec4 c = uCasters[i];
+      vec2 cd = p.xz - c.xz - L.xz * 0.18;
+      float rr = length(cd) / max(c.w, 0.2);
+      float csh = smoothstep(0.32, 1.05, rr);
+      float dy = abs(p.y - c.y);
+      sh = min(sh, mix(1.0, 0.3 + 0.7 * csh, 1.0 - smoothstep(0.6, 2.4, dy)));
+    }
+  }
+  float lit = clamp((diff * (0.35 + 0.65 * sh) * 0.72 + hemi * 0.34) * ao, 0.0, 1.0);
 
   oAlbedo = vec4(albedo, lit);
   oNormalDepth = vec4(n, t);
