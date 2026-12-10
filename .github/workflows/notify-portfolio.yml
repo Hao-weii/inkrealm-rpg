@@ -2,10 +2,18 @@ name: Trigger Portfolio Deploy
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   trigger-cloudflare:
     runs-on: ubuntu-latest
     steps:
       - name: Call Cloudflare Pages Deploy Hook
-        run: curl -X POST "${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}"
+        run: |
+          if [ -z "$HOOK_URL" ]; then
+            echo "Error: CLOUDFLARE_DEPLOY_HOOK secret is empty!"
+            exit 1
+          fi
+          curl -fSs -X POST "$HOOK_URL"
+        env:
+          HOOK_URL: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
