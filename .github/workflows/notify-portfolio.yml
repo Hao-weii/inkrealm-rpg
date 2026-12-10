@@ -1,0 +1,11 @@
+name: Trigger Portfolio Deploy
+on:
+  push:
+    branches: [main]
+
+jobs:
+  trigger-cloudflare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Cloudflare Pages Deploy Hook
+        run: curl -X POST "${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}"
