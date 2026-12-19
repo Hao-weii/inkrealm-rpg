@@ -1,5 +1,5 @@
 // 介面根元件：主選單 ↔ 遊戲。
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Game } from '../game/game';
 import { clearSave, readSave, type SaveData } from '../game/rules';
 import { CLASSES } from '../game/content/classes';
@@ -9,6 +9,7 @@ import { isTouchDevice, loadSettings, readUrlFlags, safeStorage, saveSettings, t
 import { TitleScreen } from './screens/TitleScreen';
 import { GameScreen } from './screens/GameScreen';
 import { InkFilters } from './components/InkFilters';
+import { installDebugHooks } from './debugHooks';
 
 export function App({ audio }: { audio: AudioPort }) {
   const flags = useMemo(() => readUrlFlags(), []);
@@ -16,6 +17,14 @@ export function App({ audio }: { audio: AudioPort }) {
   const touch = useMemo(() => isTouchDevice(flags), [flags]);
   const [settings, setSettings] = useState<Settings>(() => loadSettings(storage));
   const [game, setGame] = useState<Game | null>(null);
+  const gameRef = useRef<Game | null>(null);
+  gameRef.current = game;
+
+  // 自動化試玩掛鉤：僅 ?test=1 或開發模式
+  useEffect(() => {
+    if (!flags.test && !import.meta.env.DEV) return;
+    return installDebugHooks(() => gameRef.current);
+  }, [flags.test]);
   const [saveInfo, setSaveInfo] = useState<{ data: SaveData | null; error: string | null }>({ data: null, error: null });
 
   const refreshSave = (): void => {
