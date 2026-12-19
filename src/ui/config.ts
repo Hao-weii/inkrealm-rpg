@@ -16,6 +16,8 @@ export interface UrlFlags {
   classId: string | null;
   /** ?debug：顯示效能資訊 */
   debug: boolean;
+  /** ?test=1：啟用自動化試玩掛鉤（render_game_to_text / __RPG_DEBUG__） */
+  test: boolean;
 }
 
 export function readUrlFlags(search = window.location.search): UrlFlags {
@@ -27,6 +29,7 @@ export function readUrlFlags(search = window.location.search): UrlFlags {
     seed: seed !== null && /^\d+$/.test(seed) ? Number(seed) >>> 0 : null,
     classId: q.get('class'),
     debug: q.has('debug'),
+    test: q.get('test') === '1',
   };
 }
 

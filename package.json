@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "check:shaders": "vitest run -c vitest.shaders.config.ts shaders",
     "check:dist": "vitest run -c vitest.shaders.config.ts dist",
-    "check:all": "npm run build && vitest run && vitest run -c vitest.shaders.config.ts"
+    "check:all": "npm run build && vitest run && vitest run -c vitest.shaders.config.ts",
+    "playtest": "node scripts/auto-playtest.mjs"
   },
   "dependencies": {
     "preact": "^11.3.0"

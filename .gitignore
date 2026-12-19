@@ -3,3 +3,8 @@ dist/
 .screenshots/
 *.log
 .mockups/
+test-results/
+playwright-report/
+.playwright-cli/
+*.playtest.png
+/agent/

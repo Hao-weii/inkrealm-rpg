@@ -826,6 +826,10 @@ export class Game {
       this.toastOnce('回春丹已用盡');
       return;
     }
+    if (p.hp >= p.stats.maxHp) {
+      this.toastOnce('氣血已滿');
+      return;
+    }
     p.potions--;
     p.potionCd = 6;
     const amt = Math.round(p.stats.maxHp * 0.45);
